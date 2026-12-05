@@ -13,12 +13,16 @@ from typing import Iterable, List, Optional, Set, Tuple
 
 from sphinx_cmd.config import get_sphinx_context
 
-# Regex patterns for old intersphinx syntax
+# Regex patterns for old intersphinx syntax. The lookbehind ensures only bare
+# roles match, not the tail of a domain-qualified role such as :std:ref: or an
+# already-migrated :external+inv:ref:.
+_ROLE = r"(?<![\w:+-]):(ref|doc|term):"
+
 # Pattern for references without titles: :ref:`invname:target`
-PATTERN_NO_TITLE = re.compile(r":(ref|doc|term):`([^<`:]+):([^`:]+)`")
+PATTERN_NO_TITLE = re.compile(_ROLE + r"`([^<`:]+):([^`:]+)`")
 
 # Pattern for references with titles: :ref:`Title <invname:target>`
-PATTERN_WITH_TITLE = re.compile(r":(ref|doc|term):`([^`]+)\s+<([^:`]+):([^>`]+)>`")
+PATTERN_WITH_TITLE = re.compile(_ROLE + r"`([^`]+)\s+<([^:`]+):([^>`]+)>`")
 
 
 def find_rst_files(root_path: str) -> List[str]:

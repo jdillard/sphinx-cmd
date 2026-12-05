@@ -156,6 +156,15 @@ def test_unknown_prefix_not_migrated():
     assert ":external+python:ref:`bar`" in new_content
 
 
+def test_domain_qualified_roles_not_migrated():
+    """Test that domain-qualified roles are left alone rather than mangled."""
+    content = ":std:ref:`python:foo` and :std:doc:`Title <python:bar>`"
+    new_content, count = migrate_content(content, INVENTORIES)
+
+    assert count == 0
+    assert new_content == content
+
+
 def test_no_migration_needed():
     """Test content without old intersphinx syntax."""
     content = """
