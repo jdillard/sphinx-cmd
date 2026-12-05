@@ -56,7 +56,7 @@ def get_intersphinx_inventories(conf_path: Path) -> Optional[Set[str]]:
     names: Set[str] = set()
     found = False
 
-    def add_dict_keys(node: ast.AST) -> None:
+    def add_dict_keys(node: Optional[ast.AST]) -> None:
         if isinstance(node, ast.Dict):
             for key in node.keys:
                 if isinstance(key, ast.Constant) and isinstance(key.value, str):
