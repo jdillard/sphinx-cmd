@@ -4,15 +4,9 @@ Configuration handling for sphinx-cmd.
 """
 
 import re
-import sys
+import tomllib
 from pathlib import Path
 from typing import Any, Dict, Optional, Union
-
-# Use the standard library tomllib if Python 3.11+, otherwise use tomli package
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 # Default configuration with built-in directives
 DEFAULT_CONFIG = {"directives": ["image", "figure", "include"]}

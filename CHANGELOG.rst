@@ -5,7 +5,7 @@ Changelog
 -----
 
 - Add intersphinx command to migrate to the external role syntax
-- Drop Python 3.9 support
+- Drop Python 3.9 and 3.10 support
 
 0.5.0
 -----
