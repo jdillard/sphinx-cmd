@@ -1,6 +1,11 @@
 Changelog
 =========
 
+0.6.0
+-----
+
+- Add intersphinx command to migrate to the external role syntax
+
 0.5.0
 -----
 
