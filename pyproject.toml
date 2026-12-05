@@ -10,17 +10,15 @@ authors = [
 ]
 description = "Command-line tools for Sphinx documentation management"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 classifiers = [
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
 ]
-dependencies = ["tomli>=2.0.0; python_version < '3.11'"]
+dependencies = []
 
 [project.urls]
 "Homepage" = "https://github.com/jdillard/sphinx-cmd"
@@ -54,7 +52,7 @@ version = {attr = "sphinx_cmd.__version__"}
 
 [tool.black]
 line-length = 88
-target-version = ['py39', 'py310', 'py311', 'py312']
+target-version = ['py311', 'py312']
 include = '\.pyi?$'
 extend-exclude = '''
 /(
@@ -76,11 +74,7 @@ extend-exclude = '''
 profile = "black"
 
 [tool.mypy]
-python_version = "3.9"
-
-[[tool.mypy.overrides]]
-module = "tomli"
-ignore_missing_imports = true
+python_version = "3.11"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

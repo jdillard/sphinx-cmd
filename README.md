@@ -79,6 +79,29 @@ sphinx-cmd --dry-run --directives drawio-figure mv old-file.rst new-file.rst
 - Preserves file relationships
 - Configure custom directives to be processed
 
+### `sphinx-cmd intersphinx`
+
+Migrate intersphinx references to the `:external:` role syntax.
+
+```bash
+# Migrate all .rst files in the detected context
+sphinx-cmd intersphinx
+
+# Preview changes without writing them
+sphinx-cmd --dry-run intersphinx
+
+# Specify the docs directory
+sphinx-cmd --context path/to/docs intersphinx
+```
+
+For example, `` :ref:`python:string-methods` `` becomes `` :external+python:ref:`string-methods` ``, and `` :ref:`Title <python:target>` `` becomes `` :external+python:ref:`Title <target>` ``.
+
+#### Features
+
+- Handles `:ref:`, `:doc:`, and `:term:` roles, with or without titles
+- Only rewrites references whose prefix is an inventory name in `intersphinx_mapping`, so local labels containing a colon are left alone
+- Reads `intersphinx_mapping` from `conf.py` without executing it; mappings built dynamically are not detected
+
 ## Configuration
 
 You can add custom directives to be processed in two ways:

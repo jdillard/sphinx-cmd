@@ -75,6 +75,13 @@ def create_parser():
     )
     mv_parser.set_defaults(command_name="mv")
 
+    # Add 'intersphinx' subcommand
+    intersphinx_parser = subparsers.add_parser(
+        "intersphinx",
+        help="Migrate intersphinx syntax to new external role format",
+    )
+    intersphinx_parser.set_defaults(command_name="intersphinx")
+
     return parser
 
 
@@ -101,6 +108,10 @@ def main():
             execute(args)
         elif args.command_name == "mv":
             from sphinx_cmd.commands.mv import execute
+
+            execute(args)
+        elif args.command_name == "intersphinx":
+            from sphinx_cmd.commands.intersphinx import execute
 
             execute(args)
         else:
