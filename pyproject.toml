@@ -12,6 +12,7 @@ description = "Command-line tools for Sphinx documentation management"
 readme = "README.md"
 requires-python = ">=3.11"
 classifiers = [
+    "Framework :: Sphinx",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
