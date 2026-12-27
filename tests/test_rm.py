@@ -3,6 +3,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import pytest
+
 from sphinx_cmd.commands.rm import (
     build_asset_index,
     execute,
@@ -242,6 +244,89 @@ Test Document
         assert img_path in assets
         assert fig_path in assets
         assert inc_path in assets
+
+
+def test_extract_substitution_assets(tmp_path):
+    page = tmp_path / "test.rst"
+    page.write_text(
+        "See |my logo| and |diagram|.\n\n"
+        ".. |my logo|   image:: logo.png\n"
+        "               :alt: Logo\n"
+        ".. |diagram| drawio-image:: diagram.drawio\n"
+        ".. |text| replace:: not-an-asset.png\n"
+        ".. |broken image:: ignored.png\n"
+        ".. |unknown root| image:: /_static/unknown.png\n",
+        encoding="utf-8",
+    )
+
+    with patch("sphinx_cmd.config.get_config_path", return_value=None):
+        assets = extract_assets(str(page), cli_directives=["drawio-image"])
+
+    assert assets == {
+        str(tmp_path / "logo.png"): "image",
+        str(tmp_path / "diagram.drawio"): "drawio-image",
+    }
+
+
+def test_rm_unique_substitution_image(tmp_path, capsys):
+    """Sphinx resolves /_static paths relative to the source directory."""
+    (tmp_path / "conf.py").touch()
+    image = tmp_path / "_static" / "classic.png"
+    image.parent.mkdir()
+    image.touch()
+    page = tmp_path / "usage" / "themes.rst"
+    page.parent.mkdir()
+    page.write_text(
+        "|classic|\n\n.. |classic|    image:: /_static/classic.png\n",
+        encoding="utf-8",
+    )
+
+    args = Mock(
+        path=str(page), context=None, directives=None, dry_run=True, verbose=False
+    )
+    execute(args)
+    assert f"Would delete image: {image}" in capsys.readouterr().out
+    assert image.exists() and page.exists()
+
+    args.dry_run = False
+    execute(args)
+    assert not image.exists()
+    assert not page.exists()
+    assert image.parent.exists() and page.parent.exists()
+
+
+@pytest.mark.parametrize(
+    "target, reference",
+    [
+        (".. |classic| image:: /classic.png", ".. image:: classic.png"),
+        (".. image:: ../classic.png", ".. |classic| image:: /classic.png"),
+        (".. |classic| image:: /classic.png", ".. |other| image:: classic.png"),
+    ],
+)
+def test_rm_shared_substitution_image(tmp_path, monkeypatch, capsys, target, reference):
+    """A page outside the removal target can still use the same image."""
+    monkeypatch.chdir(tmp_path)
+    docs = Path("docs")
+    page = docs / "usage" / "themes.rst"
+    page.parent.mkdir(parents=True)
+    image = docs / "classic.png"
+    image.touch()
+    page.write_text(target, encoding="utf-8")
+    other = docs / "index.rst"
+    other.write_text(reference, encoding="utf-8")
+    unrelated = docs / "unrelated.rst"
+    unrelated.touch()
+
+    args = Mock(
+        path=str(page), context=str(docs), directives=None, dry_run=True, verbose=False
+    )
+    execute(args)
+    assert "Would delete" not in capsys.readouterr().out
+
+    args.dry_run = False
+    execute(args)
+    assert image.exists() and page.exists()
+    assert other.exists() and unrelated.exists()
 
 
 def test_get_transitive_includes():

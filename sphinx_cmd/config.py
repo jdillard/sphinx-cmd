@@ -130,9 +130,12 @@ def get_directive_patterns(
     config = load_config(cli_directives, context_path)
     patterns = {}
 
+    # Substitution names may contain spaces, but not at either end. Keep the
+    # group non-capturing so findall() still returns only the asset path.
+    substitution = r"(?:\|[^\s|](?:[^|\r\n]*[^\s|])?\|[ \t]+)?"
     for name in config["directives"]:
-        # Generate regex pattern from directive name
-        pattern = rf"^\s*\.\.\s+{name}::\s+(.+)$"
+        prefix = "" if name in {"include", "figure"} else substitution
+        pattern = rf"^\s*\.\.\s+{prefix}{re.escape(name)}::\s+(.+)$"
         patterns[name] = re.compile(pattern, re.MULTILINE)
 
     return patterns

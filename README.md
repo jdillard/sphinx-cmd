@@ -50,6 +50,7 @@ sphinx-cmd --dry-run --directives drawio-figure,drawio-image rm path/to/docs
 #### Features
 
 - Configure custom directives to be processed
+- Track images in substitutions such as `.. |logo| image:: /_static/logo.png`. Use `--context` or a nearby `conf.py` to resolve paths from the source root and check for shared assets across pages.
 - Only deletes unused unique assets in the provided context path
 
 ### `sphinx-cmd mv`
