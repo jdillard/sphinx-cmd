@@ -8,7 +8,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from sphinx_cmd.config import get_directive_patterns
+from sphinx_cmd.config import find_sphinx_conf, get_directive_patterns
 
 
 def find_rst_files(path):
@@ -67,6 +67,14 @@ def extract_assets(
                         # Include paths are resolved relative to the current file
                         asset_full_path = os.path.normpath(
                             os.path.join(os.path.dirname(file_path), asset_path)
+                        )
+                    elif asset_path.startswith("/"):
+                        # A leading slash denotes the Sphinx source directory.
+                        # Never fall back to the filesystem root or a network URL.
+                        if not context_path or asset_path.startswith("//"):
+                            continue
+                        asset_full_path = os.path.normpath(
+                            os.path.join(context_path, asset_path[1:])
                         )
                     else:
                         # Non-include assets are resolved relative to the base directory
@@ -471,10 +479,11 @@ def delete_unused_assets_and_pages(
                         # Check if asset is within context path if context is provided
                         is_in_context = True
                         if context_path:
-                            asset_abs_path = os.path.abspath(asset)
-                            context_abs_path = os.path.abspath(context_path)
-                            # Check if the asset path starts with the context path
-                            is_in_context = asset_abs_path.startswith(context_abs_path)
+                            is_in_context = (
+                                Path(asset)
+                                .resolve()
+                                .is_relative_to(Path(context_path).resolve())
+                            )
 
                         if not is_in_context:
                             if dry_run:
@@ -573,14 +582,15 @@ def remove_empty_dirs(dirs, original_path, dry_run=False, verbose=False):
     if verbose:
         print(f"Checking for empty directories in {len(dirs)} affected paths...")
 
-    # Add parent directories to the affected dirs set
-    all_dirs = set(dirs)
+    # Assets such as /_static images may be outside the requested subtree.
+    # Only clean up directories under the removal target.
+    root = Path(original_path)
+    all_dirs = set()
     for dir_path in dirs:
-        # Add all parent directories up to but not including the original path
-        parent = os.path.dirname(dir_path)
-        while parent and os.path.exists(parent) and parent != original_path:
-            all_dirs.add(parent)
-            parent = os.path.dirname(parent)
+        directory = Path(dir_path)
+        while directory != root and directory.is_relative_to(root):
+            all_dirs.add(str(directory))
+            directory = directory.parent
 
     # Sort by path depth (deepest first)
     sorted_dirs = sorted(all_dirs, key=lambda d: d.count(os.sep), reverse=True)
@@ -627,6 +637,10 @@ def execute(args):
 
     # Get global options
     context_path = getattr(args, "context", None)
+    if context_path:
+        context_path = os.path.abspath(context_path)
+    elif conf := find_sphinx_conf(original_path):
+        context_path = str(conf.parent)
     dry_run = getattr(args, "dry_run", False)
     directives = getattr(args, "directives", None)
     verbose = getattr(args, "verbose", False)
@@ -635,7 +649,7 @@ def execute(args):
         print(f"Starting sphinx-cmd rm operation on path: {original_path}")
         print(f"Options: dry-run={dry_run}, directives={directives}")
 
-    rst_files = find_rst_files(args.path)
+    rst_files = find_rst_files(original_path)
 
     if verbose:
         print(f"Found {len(rst_files)} RST files to analyze")
@@ -648,9 +662,18 @@ def execute(args):
     else:
         print("Context path not set - all unused files will be removed")
 
+    # A substitution and an ordinary directive can reference the same asset
+    # from different pages. Count all users, but only remove requested pages.
+    index_files = rst_files
+    if context_path and context_path != original_path:
+        index_files = find_rst_files(context_path)
     asset_to_files, file_to_assets, asset_directive_map = build_asset_index(
-        rst_files, cli_directives=directives, context_path=context_path, verbose=verbose
+        index_files,
+        cli_directives=directives,
+        context_path=context_path,
+        verbose=verbose,
     )
+    file_to_assets = {f: file_to_assets[f] for f in rst_files if f in file_to_assets}
 
     deleted_pages, deleted_assets, affected_dirs, would_delete_something = (
         delete_unused_assets_and_pages(
