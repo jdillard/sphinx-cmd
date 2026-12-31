@@ -1,5 +1,5 @@
-import os
 import tempfile
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -124,22 +124,15 @@ See :doc:`oldname` for details.
 
 def test_move_command_dry_run():
     """Test mv command in dry run mode."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        os.chdir(tmpdir)
-
+    with tempfile.TemporaryDirectory() as tmpdir, chdir(tmpdir):
         # Create source file
         source = Path("source.rst")
         source.write_text("Source content")
 
         # Create file that references it
         ref_file = Path("index.rst")
-        ref_file.write_text(
-            """
-.. toctree::
-
-   source
-"""
-        )
+        original = "\n.. toctree::\n\n   source\n"
+        ref_file.write_text(original)
 
         # Mock args
         args = Mock()
@@ -158,3 +151,4 @@ def test_move_command_dry_run():
         # Verify source still exists (dry run)
         assert source.exists()
         assert not Path("destination.rst").exists()
+        assert ref_file.read_text() == original

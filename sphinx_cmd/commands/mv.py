@@ -3,40 +3,131 @@
 Command to move/rename .rst files and update all references.
 """
 
+import os
 import re
 import shutil
 from collections import defaultdict
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Iterator, List, Optional, Tuple
 
-# Regex patterns for different types of references in reStructuredText
-REFERENCE_PATTERNS = {
-    "toctree": re.compile(r"^\s*(\S+)\s*$", re.MULTILINE),
-    "include": re.compile(r"^\s*\.\.\s+include::\s+(.+)$", re.MULTILINE),
-    "literalinclude": re.compile(r"^\s*\.\.\s+literalinclude::\s+(.+)$", re.MULTILINE),
-    "code-block": re.compile(
-        r"^\s*\.\.\s+code-block::\s+\w+\s*\n\s*:name:\s+(.+)$", re.MULTILINE
-    ),
-    "reference": re.compile(r":doc:`([^`]+)`", re.MULTILINE),
-    "internal_link": re.compile(r"`([^<>`]+)\s+<([^>]+)>`__?", re.MULTILINE),
-}
+from sphinx_cmd.config import find_sphinx_conf
 
-# Patterns that appear in toctree contexts
-TOCTREE_PATTERN = re.compile(
-    r"^\s*\.\.\s+toctree::(.*?)(?=^\S|\Z)", re.DOTALL | re.MULTILINE
+# Keep the offsets of the targets so edits leave titles and spacing intact.
+DIRECTIVE = re.compile(r"^\.\.\s+([\w:-]+)::(?:\s+(.+))?$")
+# After checking directives, exclude footnotes, targets and substitutions.
+COMMENT = re.compile(r"^\.\.(?:\s+[^\s\[|_].*)?$")
+INLINE_REFERENCE = re.compile(
+    r"(?P<literal>``.*?``(?!`))"
+    r"|(?<![\w:+`\\-]):(?:std:)?doc:`(?P<reference>[^`]+)`"
+    r"|`[^<>`]+\s+<(?P<internal_link>[^<>`#]+)(?:#[^<>`]*)?>`__?"
 )
 
 
-def find_all_rst_files(root_path: str) -> List[str]:
-    """Find all .rst files in the given directory tree."""
-    rst_files = []
+def _doc_target(text: str) -> str:
+    """Accept both a bare docname and an explicit title <docname>."""
+    text = text.strip()
+    if text.endswith(">") and "<" in text:
+        return text.rsplit("<", 1)[1][:-1].strip()
+    return text
+
+
+def _references(content: str) -> Iterator[Tuple[str, str, int]]:
+    """Yield reference types, targets and offsets in source order."""
+    block = None
+    block_indent = 0
+    offset = 0
+    for line in content.splitlines(keepends=True):
+        start = offset
+        offset += len(line)
+        text = line.strip()
+        if not text:
+            continue
+
+        indent = len(line) - len(line.lstrip())
+        if indent <= block_indent:
+            block = None
+
+        if block == "toctree":
+            if not text.startswith(":"):
+                target = _doc_target(text)
+                if target != "self":
+                    yield "toctree", target, start + line.rindex(target)
+            continue
+
+        if block:
+            if block == "code-block" and text.startswith(":name:"):
+                name = text.removeprefix(":name:").strip()
+                yield "code-block", name, start + line.rindex(name)
+            continue
+
+        if text.startswith(".."):
+            if directive := DIRECTIVE.match(text):
+                kind, argument = directive.groups()
+                if kind in ("toctree", "code-block", "code", "sourcecode"):
+                    block, block_indent = kind, indent
+                    continue
+                if kind in ("include", "literalinclude") and argument:
+                    yield kind, argument, start + indent + directive.start(2)
+                    continue
+            elif COMMENT.match(text):
+                block, block_indent = "comment", indent
+                continue
+        elif text.endswith("::"):
+            # The introducing paragraph can still contain real links.
+            block, block_indent = "literal", indent
+
+        if "`" not in text:
+            continue
+
+        for match in INLINE_REFERENCE.finditer(text):
+            if match["literal"]:
+                continue
+            if match["reference"]:
+                value = match["reference"]
+                target = _doc_target(value)
+                pos = match.start("reference") + value.rindex(target)
+                yield "reference", target, start + indent + pos
+            else:
+                pos = match.start("internal_link")
+                yield "internal_link", match["internal_link"], start + indent + pos
+
+
+def _source_root(page: Path, context_path: Optional[str]) -> Path:
+    if context_path:
+        return Path(os.path.abspath(context_path))
+    conf = find_sphinx_conf(page.parent)
+    return conf.parent if conf else Path.cwd()
+
+
+def _resolve_reference(
+    kind: str, ref: str, directory: Path, root: Path
+) -> Optional[str]:
+    """Resolve Sphinx paths even after the file has been moved."""
+    if kind == "code-block" or not ref or ref.startswith("//") or ":" in ref:
+        return None
+    if kind in ("toctree", "reference") and not ref.endswith(".rst"):
+        ref += ".rst"
+    base = root if ref.startswith("/") else directory
+    return os.path.normcase(os.path.normpath(os.path.join(base, ref.lstrip("/"))))
+
+
+def find_all_rst_files(
+    root_path: str, *, skip_nested_projects: bool = False
+) -> List[str]:
+    """Find .rst files, optionally stopping at other Sphinx source roots."""
+    rst_files: List[str] = []
     root = Path(root_path)
 
     if root.is_file() and root.suffix == ".rst":
         return [str(root)]
 
-    for file_path in root.rglob("*.rst"):
-        rst_files.append(str(file_path))
+    for directory, subdirs, files in os.walk(root):
+        if skip_nested_projects and "conf.py" in files and Path(directory) != root:
+            subdirs.clear()
+            continue
+        rst_files.extend(
+            os.path.join(directory, name) for name in files if name.endswith(".rst")
+        )
 
     return rst_files
 
@@ -53,45 +144,17 @@ def extract_references(
     with open(file_path, "r", encoding="utf-8") as f:
         content = f.read()
 
-    # Find toctree entries
-    toctree_matches = TOCTREE_PATTERN.findall(content)
-    for toctree_content in toctree_matches:
+    for ref_type, ref_path, _ in _references(content):
+        references[ref_type].append(ref_path)
         if verbose:
-            print(f"Found toctree directive in {file_path}")
-
-        # Extract file references from toctree
-        lines = toctree_content.split("\n")
-        for line in lines:
-            line = line.strip()
-            if line and not line.startswith(":"):  # Skip options
-                # Handle both relative and absolute paths
-                ref_file = line.split()[0] if line.split() else ""
-                if ref_file:
-                    references["toctree"].append(ref_file)
-                    if verbose:
-                        print(f"Found toctree entry: {ref_file}")
-
-    # Find other types of references
-    for ref_type, pattern in REFERENCE_PATTERNS.items():
-        if ref_type == "toctree":
-            continue  # Already handled above
-
-        for match in pattern.findall(content):
-            if isinstance(match, tuple):
-                # For patterns with multiple groups, take the relevant one
-                ref_path = match[1] if ref_type == "internal_link" else match[0]
-            else:
-                ref_path = match
-            references[ref_type].append(ref_path)
-
-            if verbose:
-                print(f"Found {ref_type} reference: {ref_path}")
-                # For references that could be image files or other assets,
-                # show absolute path
-                if ref_type in ["image", "figure", "include"]:
-                    ref_full_path = Path(file_path).parent / ref_path
-                    ref_abs_path = ref_full_path.resolve()
-                    print(f"  Absolute path: {ref_abs_path}")
+            print(f"Found {ref_type} reference: {ref_path}")
+            if ref_type in ("include", "literalinclude"):
+                page = Path(file_path).absolute()
+                path = _resolve_reference(
+                    ref_type, ref_path, page.parent, _source_root(page, context_path)
+                )
+                if path is not None:
+                    print(f"  Absolute path: {path}")
 
     if verbose and not references:
         print(f"No references found in {file_path}")
@@ -107,125 +170,104 @@ def find_files_referencing(
 ) -> List[Tuple[str, str]]:
     """Find all files that reference the target file."""
     referencing_files = []
-    target_path = Path(target_file)
-    target_stem = target_path.stem  # filename without extension
+    target_path = Path(target_file).resolve()
+    root = _source_root(target_path, context_path)
+    target = os.path.normcase(target_path)
 
     if verbose:
-        print(f"Searching for references to {target_file} (stem: {target_stem})")
+        print(f"Searching for references to {target_file}")
         print(f"Checking {len(all_files)} files for references...")
 
     for file_path in all_files:
-        if file_path == target_file:
+        page = Path(file_path).absolute()
+        if page == target_path:
             if verbose:
                 print(f"Skipping the target file itself: {file_path}")
             continue
 
         try:
-            # Extract references using context from conf.py if provided
             references = extract_references(
                 file_path, context_path=context_path, verbose=verbose
             )
-
             for ref_type, ref_list in references.items():
                 for ref in ref_list:
-                    # Normalize the reference path
-                    ref_path = Path(ref)
-
-                    # Check if this reference matches our target file
-                    if (
-                        ref_path.stem == target_stem
-                        or ref == target_stem
-                        or str(ref_path.with_suffix(".rst")) == target_file
-                    ):
+                    path = _resolve_reference(ref_type, ref, page.parent, root)
+                    if path == target:
                         referencing_files.append((file_path, ref_type))
                         if verbose:
                             print(f"Found reference in {file_path} ({ref_type}): {ref}")
-                            # For references that could be image files or other assets,
-                            # show absolute path
-                            if ref_type in ["image", "figure", "include"]:
-                                ref_full_path = Path(file_path).parent / ref
-                                ref_abs_path = ref_full_path.resolve()
-                                print(f"  Absolute path: {ref_abs_path}")
                         break
         except Exception as e:
             print(f"Warning: Could not analyze {file_path}: {e}")
 
     if verbose:
-        print(f"Found {len(referencing_files)} files referencing {target_file}")
+        print(f"Found {len(referencing_files)} references to {target_file}")
 
     return referencing_files
 
 
 def update_references_in_file(
-    file_path: str, old_ref: str, new_ref: str, verbose: bool = False
+    file_path: str,
+    old_ref: str,
+    new_ref: str,
+    verbose: bool = False,
+    context_path: Optional[str] = None,
 ) -> bool:
     """Update references to the moved file in a single file."""
-    old_path = Path(old_ref)
-    new_path = Path(new_ref)
-    old_stem = old_path.stem
-    new_stem = new_path.stem
+    page = Path(file_path).absolute()
+    root = _source_root(page, context_path)
+    # Direct callers may also pass bare document names relative to this page.
+    old_path = Path(os.path.abspath(page.parent / old_ref))
+    new_path = Path(os.path.abspath(page.parent / new_ref))
+    if not old_path.suffix:
+        old_path = old_path.with_suffix(".rst")
+    if not new_path.suffix:
+        new_path = new_path.with_suffix(".rst")
 
     if verbose:
         print(f"Updating references in {file_path}")
-        print(f"  Replacing references from '{old_stem}' to '{new_stem}'")
+        print(f"  Replacing references from '{old_path}' to '{new_path}'")
 
     try:
-        with open(file_path, "r", encoding="utf-8") as f:
+        with open(file_path, "r", encoding="utf-8", newline="") as f:
             content = f.read()
 
-        original_content = content
+        # Only splice the target spans, preserving the rest of the file verbatim.
+        pieces: List[str] = []
+        last = 0
+        directory = page.parent
+        target = os.path.normcase(old_path)
+        relative = Path(os.path.relpath(new_path, directory)).as_posix()
+        for kind, ref, start in _references(content):
+            if _resolve_reference(kind, ref, directory, root) != target:
+                continue
 
-        # Update different types of references
-        # 1. Toctree entries
-        new_content = re.sub(
-            rf"^\s*{re.escape(old_stem)}\s*$",
-            f"   {new_stem}",
-            content,
-            flags=re.MULTILINE,
-        )
-        if new_content != content and verbose:
-            print(f"  Updated toctree entries in {file_path}")
-        content = new_content
-
-        # 2. :doc: references
-        new_content = re.sub(
-            rf":doc:`{re.escape(old_stem)}`", f":doc:`{new_stem}`", content
-        )
-        if new_content != content and verbose:
-            print(f"  Updated :doc: references in {file_path}")
-        content = new_content
-
-        # 3. Include directives
-        for directive in ["include", "literalinclude"]:
-            new_content = re.sub(
-                rf"^\s*\.\.\s+{directive}::\s+{re.escape(old_ref)}",
-                f".. {directive}:: {new_ref}",
-                content,
-                flags=re.MULTILINE,
-            )
-            if new_content != content and verbose:
-                print(f"  Updated {directive} directive in {file_path}")
-            content = new_content
-
-        # 4. Internal links
-        new_content = re.sub(
-            rf"`([^<>`]+)\s+<{re.escape(old_ref)}>`__?", rf"`\1 <{new_ref}>`_", content
-        )
-        if new_content != content and verbose:
-            print(f"  Updated internal links in {file_path}")
-        content = new_content
-
-        # Write back if changes were made
-        if content != original_content:
-            with open(file_path, "w", encoding="utf-8") as f:
-                f.write(content)
+            if ref.startswith("/"):
+                if not new_path.is_relative_to(root):
+                    print(f"Warning: Cannot reference {new_path} from root {root}")
+                    continue
+                replacement = "/" + new_path.relative_to(root).as_posix()
+            else:
+                replacement = "./" + relative if ref.startswith("./") else relative
+            if not ref.endswith(".rst"):
+                replacement = replacement.removesuffix(".rst")
+            pieces.extend((content[last:start], replacement))
+            last = start + len(ref)
             if verbose:
-                print(f"  Successfully updated references in {file_path}")
-            return True
-        else:
+                print(f"  Updated {kind}: {ref} -> {replacement}")
+
+        pieces.append(content[last:])
+        updated = "".join(pieces)
+        if updated == content:
             if verbose:
                 print(f"  No changes needed in {file_path}")
             return False
+
+        with open(file_path, "w", encoding="utf-8", newline="") as f:
+            f.write(updated)
+        if verbose:
+            print(f"  Successfully updated references in {file_path}")
+        return True
 
     except Exception as e:
         print(f"Error updating references in {file_path}: {e}")
@@ -268,8 +310,7 @@ def move_rst_file(
             print(f"Adding .rst extension to destination: {dest_path}")
         dest_path = dest_path.with_suffix(".rst")
 
-    # Get the relative paths for updating references
-    # Try to find a common root to make relative paths
+    # Display paths relative to the working directory when possible.
     try:
         source_rel = source_path.relative_to(Path.cwd())
         dest_rel = dest_path.relative_to(Path.cwd())
@@ -302,38 +343,37 @@ def move_rst_file(
         if verbose:
             print("Updating references to the moved file")
 
-        # Find all .rst files that might reference this file
-        root_dir = Path.cwd()  # Or use a smarter root detection
+        # Use the same physical path as the source and destination for symlinks.
+        root_dir = _source_root(source_path, context_path).resolve()
         if verbose:
             print(f"Searching for all RST files from root directory: {root_dir}")
-        all_files = find_all_rst_files(str(root_dir))
+        all_files = find_all_rst_files(
+            str(root_dir), skip_nested_projects=context_path is None
+        )
+        # Leave the moved page's own outgoing references alone.
+        all_files = [path for path in all_files if path != str(dest_path)]
         if verbose:
             print(f"Found {len(all_files)} RST files to check")
 
-        # Find files that reference the moved file, using context if provided
         referencing_files = find_files_referencing(
-            str(source_rel), all_files, context_path=context_path, verbose=verbose
+            str(source_path), all_files, context_path=str(root_dir), verbose=verbose
         )
-
         if referencing_files:
-            print(f"\nUpdating references in {len(referencing_files)} file(s):")
-
+            by_file = defaultdict(list)
             for ref_file, ref_type in referencing_files:
-                print(f"  - {ref_file} ({ref_type})")
+                by_file[ref_file].append(ref_type)
+
+            print(f"\nUpdating references in {len(by_file)} file(s):")
+            for ref_file, ref_types in by_file.items():
+                print(f"  - {ref_file} ({', '.join(ref_types)})")
 
                 if not dry_run:
-                    source_stem = source_path.stem
-                    dest_stem = dest_path.stem
-
-                    if verbose:
-                        print(
-                            f"Updating references from {source_stem} to"
-                            f" {dest_stem} in {ref_file}"
-                        )
-
-                    # Update the references
                     updated = update_references_in_file(
-                        ref_file, source_stem, dest_stem, verbose=verbose
+                        ref_file,
+                        str(source_path),
+                        str(dest_path),
+                        verbose=verbose,
+                        context_path=str(root_dir),
                     )
 
                     if updated:
